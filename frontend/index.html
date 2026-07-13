@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VideoLog — Track. Query. Verify.</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap');
+
+:root{
+  --bg-primary:#F5F7F8;
+  --bg-panel:#FFFFFF;
+  --bg-panel-raised:#EDF1F2;
+  --grid-line:#DBE2E6;
+  --text-primary:#10161C;
+  --text-secondary:#57646D;
+  --text-tertiary:#7C8790;
+  --accent-person:#059669;
+  --accent-vehicle:#EA580C;
+  --accent-signal:#0284C7;
+  --font-display:'Space Grotesk', sans-serif;
+  --font-body:'IBM Plex Sans', sans-serif;
+  --font-mono:'IBM Plex Mono', monospace;
+}
+
+*{ box-sizing:border-box; margin:0; padding:0; }
+
+html,body{
+  background:var(--bg-primary);
+  color:var(--text-primary);
+  font-family:var(--font-body);
+  font-size:15px;
+  line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+}
+
+a{ color:inherit; }
+
+@media (prefers-reduced-motion: reduce){
+  *{ animation:none !important; transition:none !important; }
+}
+
+.bracket{ position:relative; }
+.bracket::before, .bracket::after{
+  content:"";
+  position:absolute;
+  width:16px; height:16px;
+  pointer-events:none;
+}
+.bracket::before{ top:-1px; left:-1px; border-top:2px solid var(--accent-signal); border-left:2px solid var(--accent-signal); }
+.bracket::after{ bottom:-1px; right:-1px; border-bottom:2px solid var(--accent-signal); border-right:2px solid var(--accent-signal); }
+
+:focus-visible{ outline:2px solid var(--accent-signal); outline-offset:2px; }
+
+.wrap{ max-width:1180px; margin:0 auto; padding:0 32px; }
+
+header.top{
+  border-bottom:1px solid var(--grid-line);
+  position:sticky; top:0; z-index:20;
+  background:rgba(245,247,248,0.92);
+  backdrop-filter:blur(6px);
+}
+.top-inner{ display:flex; align-items:center; justify-content:space-between; padding:18px 0; }
+.logo{ font-family:var(--font-display); font-weight:700; font-size:16px; letter-spacing:0.06em; display:flex; align-items:center; gap:8px; }
+.logo-mark{ width:9px; height:9px; background:var(--accent-signal); display:inline-block; }
+.top-links{ display:flex; gap:8px; }
+.top-links a{
+  font-family:var(--font-mono); font-size:12.5px; color:var(--text-secondary);
+  text-decoration:none; padding:7px 14px; border:1px solid var(--grid-line);
+  transition:border-color .15s ease, color .15s ease;
+}
+.top-links a:hover{ border-color:var(--accent-signal); color:var(--text-primary); }
+
+.btn-primary{
+  font-family:var(--font-body); font-weight:500; font-size:14px;
+  background:var(--accent-signal); color:#F5F7F8; border:none;
+  padding:12px 22px; cursor:pointer; display:inline-flex; align-items:center; gap:8px;
+  transition:background .15s ease;
+}
+.btn-primary:hover{ background:#026690; }
+.btn-primary:disabled{ opacity:0.35; cursor:not-allowed; }
+.btn-primary:disabled:hover{ background:var(--accent-signal); }
+
+.section-label{ font-family:var(--font-mono); font-size:12px; color:var(--text-tertiary); letter-spacing:0.1em; text-transform:uppercase; margin-bottom:14px; }
+
+.app-section{ padding:56px 0 100px; }
+.app-title{ font-family:var(--font-display); font-weight:600; font-size:22px; margin-bottom:6px; }
+.app-sub{ color:var(--text-secondary); font-size:14px; margin-bottom:40px; }
+
+.app-grid{ display:grid; grid-template-columns:300px 1fr; gap:1px; background:var(--grid-line); border:1px solid var(--grid-line); }
+.panel{ background:var(--bg-panel); padding:24px; }
+
+.dropzone{ border:1px dashed var(--grid-line); padding:32px 18px; text-align:center; cursor:pointer; transition:border-color .15s ease, background .15s ease; }
+.dropzone:hover, .dropzone.dragover{ border-color:var(--accent-signal); background:var(--bg-panel-raised); }
+.dropzone svg{ margin-bottom:12px; }
+.dropzone p{ font-size:13.5px; color:var(--text-secondary); }
+.dropzone .fname{ font-family:var(--font-mono); font-size:12.5px; color:var(--accent-signal); margin-top:10px; word-break:break-all; }
+
+.upload-meta{ font-family:var(--font-mono); font-size:12px; color:var(--text-tertiary); margin-top:14px; }
+.fps-row{ display:flex; align-items:center; justify-content:space-between; margin:20px 0 20px; font-size:13px; color:var(--text-secondary); }
+.fps-row input{ width:56px; background:var(--bg-primary); border:1px solid var(--grid-line); color:var(--text-primary); font-family:var(--font-mono); padding:5px 6px; font-size:12.5px; }
+
+.stage-list{ list-style:none; margin-top:6px; }
+.stage-list li{ display:flex; align-items:center; gap:10px; padding:9px 0; border-bottom:1px solid var(--grid-line); font-size:13px; color:var(--text-tertiary); }
+.stage-list li:last-child{ border-bottom:none; }
+.stage-list .dot{ width:8px; height:8px; border:1px solid var(--text-tertiary); flex-shrink:0; }
+.stage-list li.active{ color:var(--text-primary); }
+.stage-list li.active .dot{ border-color:var(--accent-signal); background:var(--accent-signal); animation:pulse 1s ease-in-out infinite; }
+.stage-list li.done{ color:var(--text-secondary); }
+.stage-list li.done .dot{ border-color:var(--accent-person); background:var(--accent-person); }
+@keyframes pulse{ 0%,100%{ opacity:1; } 50%{ opacity:0.35; } }
+
+.video-panel{ padding:0; }
+.video-frame-wrap{ padding:24px 24px 0; }
+.video-frame{ width:100%; border:1px solid var(--grid-line); background:#05080B; aspect-ratio:16/9; display:block; }
+.video-empty{ min-height:120px; display:flex; align-items:center; justify-content:center; border:1px solid var(--grid-line); color:var(--text-tertiary); font-family:var(--font-mono); font-size:12.5px; }
+
+.live-counters{ display:flex; gap:10px; padding:16px 24px 24px; flex-wrap:wrap; }
+.chip{ display:flex; align-items:center; gap:8px; padding:8px 14px; background:var(--bg-panel-raised); border:1px solid var(--grid-line); font-size:13px; }
+.chip .swatch{ width:9px; height:9px; }
+.chip b{ font-family:var(--font-mono); color:var(--text-primary); font-weight:500; }
+
+.metrics-row{ display:grid; grid-template-columns:repeat(3,1fr); gap:1px; background:var(--grid-line); border-top:1px solid var(--grid-line); border-bottom:1px solid var(--grid-line); }
+.metric{ background:var(--bg-panel); padding:20px 24px; }
+.metric .k{ font-family:var(--font-mono); font-size:11.5px; color:var(--text-tertiary); text-transform:uppercase; letter-spacing:0.08em; margin-bottom:8px; }
+.metric .v{ font-family:var(--font-display); font-size:26px; font-weight:600; }
+
+.events-wrap{ padding:24px; }
+.events-scroll{ max-height:360px; overflow-y:auto; overflow-x:auto; }
+table.events{ width:100%; min-width:560px; border-collapse:collapse; font-size:12.5px; }
+table.events th{ text-align:left; font-family:var(--font-mono); font-weight:400; color:var(--text-tertiary); text-transform:uppercase; letter-spacing:0.06em; font-size:11px; padding:0 10px 10px 0; border-bottom:1px solid var(--grid-line); position:sticky; top:0; background:var(--bg-panel); }
+table.events td{ padding:9px 10px 9px 0; border-bottom:1px solid var(--grid-line); font-family:var(--font-mono); color:var(--text-secondary); white-space:nowrap; }
+table.events td.classcell{ display:flex; align-items:center; gap:7px; font-family:var(--font-body); color:var(--text-primary); }
+table.events .dotclass{ width:7px; height:7px; flex-shrink:0; }
+table.events tr:last-child td{ border-bottom:none; }
+.events-empty{ font-family:var(--font-mono); font-size:12.5px; color:var(--text-tertiary); }
+
+.chat-panel{ border-top:1px solid var(--grid-line); padding:24px; }
+.chat-log{ display:flex; flex-direction:column; gap:12px; margin-bottom:16px; max-height:320px; overflow-y:auto; }
+.chat-empty{ font-family:var(--font-mono); font-size:12.5px; color:var(--text-tertiary); padding:6px 0 16px; }
+.msg-q{ font-size:13.5px; color:var(--text-secondary); }
+.msg-q b{ color:var(--text-primary); font-weight:500; }
+.msg-a{ background:var(--bg-panel-raised); border:1px solid var(--grid-line); padding:14px 16px; font-size:13.5px; position:relative; }
+.msg-a.active{ border-color:var(--accent-signal); }
+.msg-a .loading{ display:flex; gap:5px; align-items:center; color:var(--text-tertiary); font-family:var(--font-mono); font-size:12.5px; }
+.msg-a .loaddot{ width:5px; height:5px; background:var(--accent-signal); border-radius:50%; animation:blink 1.2s ease-in-out infinite; }
+.msg-a .loaddot:nth-child(2){ animation-delay:.15s; }
+.msg-a .loaddot:nth-child(3){ animation-delay:.3s; }
+@keyframes blink{ 0%,100%{ opacity:.25; } 50%{ opacity:1; } }
+
+.sql-toggle{ margin-top:10px; font-family:var(--font-mono); font-size:11.5px; color:var(--accent-signal); background:none; border:none; cursor:pointer; padding:0; display:flex; align-items:center; gap:5px; }
+.sql-block{ margin-top:8px; background:var(--bg-primary); border:1px solid var(--grid-line); padding:10px 12px; font-family:var(--font-mono); font-size:11.5px; color:var(--text-secondary); display:none; white-space:pre-wrap; overflow-x:auto; }
+.sql-block.open{ display:block; }
+
+.chat-input-row{ display:flex; gap:10px; border-top:1px solid var(--grid-line); padding-top:16px; }
+.chat-input-row input{ flex:1; background:var(--bg-primary); border:1px solid var(--grid-line); color:var(--text-primary); font-family:var(--font-body); font-size:13.5px; padding:11px 14px; }
+.chat-input-row input::placeholder{ color:var(--text-tertiary); }
+.chat-input-row input:focus{ border-color:var(--accent-signal); outline:none; }
+.chat-input-row button{ font-family:var(--font-mono); font-size:12.5px; background:var(--accent-signal); color:#04141C; border:none; padding:0 20px; cursor:pointer; }
+.chat-input-row button:disabled{ opacity:0.35; cursor:not-allowed; }
+
+.error-note{ font-family:var(--font-mono); font-size:12px; color:var(--accent-vehicle); margin-top:14px; border-left:2px solid var(--accent-vehicle); padding-left:10px; display:none; }
+.error-note.show{ display:block; }
+
+footer{ border-top:1px solid var(--grid-line); padding:28px 0; }
+footer .wrap{ display:flex; justify-content:space-between; align-items:center; }
+footer p{ font-family:var(--font-mono); font-size:11.5px; color:var(--text-tertiary); }
+
+@media (max-width:860px){
+  .app-grid{ grid-template-columns:1fr; }
+  .metrics-row{ grid-template-columns:1fr; }
+  .wrap{ padding:0 20px; }
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap top-inner">
+    <div class="logo"><span class="logo-mark"></span>VIDEOLOG</div>
+  </div>
+</header>
+
+<section class="app-section" id="app">
+  <div class="wrap">
+    <div class="section-label">Working tool</div>
+    <div class="app-title">Analyze a video</div>
+    <div class="app-sub">Upload footage, run the pipeline, then ask about what happened.</div>
+
+    <div class="app-grid">
+      <div class="panel">
+        <div class="section-label">Upload</div>
+        <input type="file" id="fileInput" accept="video/mp4,video/quicktime,video/x-msvideo" hidden>
+        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Upload a video file">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" style="margin:0 auto;display:block;">
+            <path d="M12 16V4M12 4L7 9M12 4L17 9" stroke="#7C8A96" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M4 16V18C4 19.1 4.9 20 6 20H18C19.1 20 20 19.1 20 18V16" stroke="#7C8A96" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <p>Drop a video file here, or click to choose one</p>
+          <div class="fname" id="fname"></div>
+        </div>
+        <div class="upload-meta">MP4, MOV, AVI · up to 2GB</div>
+
+        <div class="fps-row">
+          <span>Sample rate</span>
+          <span><input type="number" id="fpsInput" value="20" min="1" max="30"> fps</span>
+        </div>
+
+        <button class="btn-primary" id="runBtn" style="width:100%;justify-content:center;" disabled onclick="startProcessing()">Run analysis</button>
+
+        <div style="margin-top:28px;" id="stageBlock" hidden>
+          <div class="section-label">Pipeline</div>
+          <ul class="stage-list" id="stageList">
+            <li data-stage="detecting"><span class="dot"></span>Detecting people &amp; vehicles</li>
+            <li data-stage="tracking"><span class="dot"></span>Tracking across frames</li>
+            <li data-stage="reid"><span class="dot"></span>Re-identifying tracks</li>
+            <li data-stage="events"><span class="dot"></span>Deriving events</li>
+            <li data-stage="zones"><span class="dot"></span>Analyzing zone activity</li>
+            <li data-stage="rendering"><span class="dot"></span>Rendering overlay</li>
+          </ul>
+        </div>
+
+        <div class="error-note" id="errorNote"></div>
+      </div>
+
+      <div class="video-panel">
+        <div class="video-frame-wrap">
+          <div class="section-label">Annotated playback</div>
+          <div id="videoEmptyState" class="video-empty">No video processed yet</div>
+          <video id="videoFrameState" class="video-frame bracket" controls hidden></video>
+        </div>
+
+        <div class="live-counters" id="liveCounters" hidden>
+          <div class="chip bracket"><span class="swatch" style="background:#34D399;"></span>People <b id="countPeople">—</b></div>
+          <div class="chip"><span class="swatch" style="background:#FB923C;"></span>Vehicles <b id="countVehicles">—</b></div>
+        </div>
+
+        <div class="metrics-row" id="metricsRow" hidden>
+          <div class="metric"><div class="k">Unique people</div><div class="v" id="metricUniquePeople">—</div></div>
+          <div class="metric"><div class="k">Duration</div><div class="v" id="metricDuration">—</div></div>
+          <div class="metric"><div class="k">Events logged</div><div class="v" id="metricEventCount">—</div></div>
+        </div>
+
+        <div class="events-wrap" id="eventsWrap" hidden>
+          <div class="section-label">Event timeline</div>
+          <div class="events-scroll">
+            <table class="events">
+              <thead>
+                <tr><th>Track</th><th>Class</th><th>Event</th><th>Zone</th><th>Start</th><th>End</th><th>Dur</th></tr>
+              </thead>
+              <tbody id="eventsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="chat-panel">
+          <div class="section-label">Ask about this video</div>
+          <div class="chat-log" id="chatLog">
+            <div class="chat-empty" id="chatEmptyMsg">Ask a question about this video — e.g. "how many people entered the restricted zone?"</div>
+          </div>
+          <div class="chat-input-row">
+            <input type="text" id="chatInput" placeholder="Ask about this video…" disabled onkeydown="if(event.key==='Enter')sendChat()">
+            <button id="chatSend" disabled onclick="sendChat()">Ask</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <p>VIDEOLOG — DETECTION · TRACKING · REASONING</p>
+    <p>01 DETECT / 02 TRACK / 03 DERIVE / 04 ASK</p>
+  </div>
+</footer>
+
+<script>
+const API_BASE = '/api';
+
+const dropzone = document.getElementById('dropzone');
+const fileInput = document.getElementById('fileInput');
+const fnameEl = document.getElementById('fname');
+const runBtn = document.getElementById('runBtn');
+
+let selectedFile = null;
+let currentVideoId = null;
+
+dropzone.addEventListener('click', () => fileInput.click());
+dropzone.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') fileInput.click(); });
+fileInput.addEventListener('change', () => { if (fileInput.files[0]) handleFile(fileInput.files[0]); });
+dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('dragover'); });
+dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+dropzone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropzone.classList.remove('dragover');
+  if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+});
+
+function handleFile(file) {
+  selectedFile = file;
+  const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
+  fnameEl.textContent = `${file.name} · ${sizeMB} MB`;
+  runBtn.disabled = false;
+}
+
+const stageOrder = ['detecting', 'tracking', 'reid', 'events', 'zones', 'rendering'];
+
+function resetStageUI() {
+  document.querySelectorAll('#stageList li').forEach(li => li.classList.remove('active', 'done'));
+}
+
+function updateStageUI(currentStage) {
+  const items = document.querySelectorAll('#stageList li');
+  const currentIndex = stageOrder.indexOf(currentStage);
+  items.forEach((li, i) => {
+    li.classList.remove('active', 'done');
+    if (i < currentIndex) li.classList.add('done');
+    else if (i === currentIndex) li.classList.add('active');
+  });
+}
+
+function showError(message) {
+  const el = document.getElementById('errorNote');
+  el.textContent = message;
+  el.classList.add('show');
+}
+
+function clearError() {
+  const el = document.getElementById('errorNote');
+  el.classList.remove('show');
+  el.textContent = '';
+}
+
+function resetRunButton() {
+  runBtn.disabled = !selectedFile;
+}
+
+async function startProcessing() {
+  if (!selectedFile) return;
+  runBtn.disabled = true;
+  clearError();
+  document.getElementById('stageBlock').hidden = false;
+  resetStageUI();
+
+  const formData = new FormData();
+  formData.append('file', selectedFile);
+
+  try {
+    const uploadRes = await fetch(`${API_BASE}/videos`, { method: 'POST', body: formData });
+    if (!uploadRes.ok) throw new Error(`Upload failed (${uploadRes.status})`);
+    const { video_id } = await uploadRes.json();
+    currentVideoId = video_id;
+
+    const fps = document.getElementById('fpsInput').value;
+    const processRes = await fetch(`${API_BASE}/videos/${video_id}/process?fps=${encodeURIComponent(fps)}`, { method: 'POST' });
+    if (!processRes.ok) throw new Error(`Could not start processing (${processRes.status})`);
+
+    await pollStatus(video_id);
+  } catch (err) {
+    showError("Couldn't reach the processing service. Check your connection and run analysis again.");
+    resetRunButton();
+  }
+}
+
+async function pollStatus(videoId) {
+  while (true) {
+    let data;
+    try {
+      const res = await fetch(`${API_BASE}/videos/${videoId}/status`);
+      if (!res.ok) throw new Error(`Status check failed (${res.status})`);
+      data = await res.json();
+    } catch (err) {
+      showError("Lost contact with the processing service. Check your connection and try again.");
+      resetRunButton();
+      return;
+    }
+
+    if (data.stage === 'error') {
+      showError(data.message || 'Processing failed.');
+      resetRunButton();
+      return;
+    }
+
+    updateStageUI(data.stage);
+
+    if (data.stage === 'done') {
+      await loadResults(videoId);
+      return;
+    }
+
+    await new Promise(r => setTimeout(r, 1200));
+  }
+}
+
+function formatDuration(totalSeconds) {
+  const s = Math.max(0, Math.round(totalSeconds || 0));
+  const mm = String(Math.floor(s / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+function formatTs(seconds) {
+  return formatDuration(seconds);
+}
+
+async function loadResults(videoId) {
+  try {
+    const [summaryRes, eventsRes] = await Promise.all([
+      fetch(`${API_BASE}/videos/${videoId}/summary`),
+      fetch(`${API_BASE}/videos/${videoId}/events`),
+    ]);
+    if (!summaryRes.ok) throw new Error(`Summary fetch failed (${summaryRes.status})`);
+    if (!eventsRes.ok) throw new Error(`Events fetch failed (${eventsRes.status})`);
+
+    const summary = await summaryRes.json();
+    const events = await eventsRes.json();
+
+    renderSummary(summary, events);
+    renderEvents(events);
+
+    document.getElementById('videoEmptyState').hidden = true;
+    const videoEl = document.getElementById('videoFrameState');
+    videoEl.src = `${API_BASE}/videos/${videoId}/annotated`;
+    videoEl.hidden = false;
+
+    document.getElementById('liveCounters').hidden = false;
+    document.getElementById('metricsRow').hidden = false;
+    document.getElementById('eventsWrap').hidden = false;
+
+    document.getElementById('chatInput').disabled = false;
+    document.getElementById('chatSend').disabled = false;
+  } catch (err) {
+    showError('Processing finished, but results could not be loaded.');
+  } finally {
+    resetRunButton();
+  }
+}
+
+function renderSummary(summary, events) {
+  document.getElementById('metricUniquePeople').textContent = summary.unique_people ?? '—';
+  document.getElementById('metricDuration').textContent = summary.duration_sec != null ? formatDuration(summary.duration_sec) : '—';
+  document.getElementById('metricEventCount').textContent = summary.event_count ?? (events ? events.length : '—');
+
+  const peopleIds = new Set();
+  const vehicleIds = new Set();
+  (events || []).forEach(e => {
+    if (e.class_name === 'person') peopleIds.add(e.track_id);
+    else vehicleIds.add(e.track_id);
+  });
+  document.getElementById('countPeople').textContent = peopleIds.size;
+  document.getElementById('countVehicles').textContent = vehicleIds.size;
+}
+
+function renderEvents(events) {
+  const body = document.getElementById('eventsBody');
+  body.innerHTML = '';
+
+  if (!events || events.length === 0) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 7;
+    td.className = 'events-empty';
+    td.textContent = 'No events logged for this video.';
+    tr.appendChild(td);
+    body.appendChild(tr);
+    return;
+  }
+
+  const classColor = { person: '#34D399' };
+  events.forEach(e => {
+    const color = classColor[e.class_name] || '#FB923C';
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${escapeHtml(String(e.track_id))}</td>
+      <td class="classcell"><span class="dotclass" style="background:${color}"></span>${escapeHtml(e.class_name)}</td>
+      <td>${escapeHtml(e.event_type)}</td>
+      <td>${escapeHtml(e.zone_name || '—')}</td>
+      <td>${formatTs(e.start_ts)}</td>
+      <td>${formatTs(e.end_ts)}</td>
+      <td>${e.duration_sec != null ? e.duration_sec.toFixed(1) + 's' : '—'}</td>`;
+    body.appendChild(tr);
+  });
+}
+
+async function sendChat() {
+  const input = document.getElementById('chatInput');
+  const q = input.value.trim();
+  if (!q || !currentVideoId) return;
+  input.value = '';
+
+  const log = document.getElementById('chatLog');
+  const emptyMsg = document.getElementById('chatEmptyMsg');
+  if (emptyMsg) emptyMsg.remove();
+
+  const qDiv = document.createElement('div');
+  qDiv.className = 'msg-q';
+  qDiv.innerHTML = `<b>You —</b> ${escapeHtml(q)}`;
+  log.appendChild(qDiv);
+
+  const aDiv = document.createElement('div');
+  aDiv.className = 'msg-a active bracket';
+  aDiv.innerHTML = `<div class="loading"><span class="loaddot"></span><span class="loaddot"></span><span class="loaddot"></span> reasoning over event log…</div>`;
+  log.appendChild(aDiv);
+  log.scrollTop = log.scrollHeight;
+
+  try {
+    const res = await fetch(`${API_BASE}/videos/${currentVideoId}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: q }),
+    });
+    if (!res.ok) throw new Error(`Chat request failed (${res.status})`);
+    const data = await res.json();
+
+    aDiv.classList.remove('active');
+    aDiv.innerHTML = `
+      ${escapeHtml(data.answer)}
+      ${data.sql ? `<button class="sql-toggle" onclick="this.nextElementSibling.classList.toggle('open')">▸ view generated SQL</button>
+      <div class="sql-block">${escapeHtml(data.sql)}</div>` : ''}
+    `;
+  } catch (err) {
+    aDiv.classList.remove('active');
+    aDiv.innerHTML = `Couldn't reach the reasoning service. Try again.`;
+  }
+  log.scrollTop = log.scrollHeight;
+}
+
+function escapeHtml(s) {
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+</script>
+</body>
+</html>
