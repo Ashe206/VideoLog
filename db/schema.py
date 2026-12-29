@@ -26,6 +26,9 @@ def init_db(db_path):
             frame_idx INTEGER,
             timestamp_sec REAL,
             track_id INTEGER,
+            raw_track_id INTEGER,
+            canonical_id INTEGER,
+            alias_of_track_id INTEGER,
             class_name TEXT,
             confidence REAL,
             bbox_x1 REAL,
@@ -42,6 +45,8 @@ def init_db(db_path):
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             video_id INTEGER,
             track_id INTEGER,
+            canonical_id INTEGER,
+            alias_of_track_id INTEGER,
             class_name TEXT,
             event_type TEXT,
             zone_name TEXT,
@@ -52,12 +57,32 @@ def init_db(db_path):
         )
     """)
 
+    # Migrate existing tables created before canonical/alias columns existed
+    det_cols = {row[1] for row in cur.execute("PRAGMA table_info(detections)").fetchall()}
+    for col, col_type in (
+        ("raw_track_id", "INTEGER"),
+        ("canonical_id", "INTEGER"),
+        ("alias_of_track_id", "INTEGER"),
+    ):
+        if col not in det_cols:
+            cur.execute(f"ALTER TABLE detections ADD COLUMN {col} {col_type}")
+
+    evt_cols = {row[1] for row in cur.execute("PRAGMA table_info(events)").fetchall()}
+    for col, col_type in (
+        ("canonical_id", "INTEGER"),
+        ("alias_of_track_id", "INTEGER"),
+    ):
+        if col not in evt_cols:
+            cur.execute(f"ALTER TABLE events ADD COLUMN {col} {col_type}")
+
     cur.execute("CREATE INDEX IF NOT EXISTS idx_det_video ON detections(video_id)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_det_track ON detections(track_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_det_canonical ON detections(canonical_id)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_det_ts ON detections(timestamp_sec)")
-    
+
     cur.execute("CREATE INDEX IF NOT EXISTS idx_evt_video ON events(video_id)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_evt_track ON events(track_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_evt_canonical ON events(canonical_id)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_evt_ts ON events(start_ts, end_ts)")
 
     conn.commit()

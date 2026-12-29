@@ -13,7 +13,10 @@ You have access to a SQLite database with the following table schemas:
    - video_id (INTEGER, FOREIGN KEY)
    - frame_idx (INTEGER)
    - timestamp_sec (REAL)
-   - track_id (INTEGER)
+   - track_id (INTEGER) — canonical track ID (use for unique counts)
+   - raw_track_id (INTEGER) — original tracker ID before alias merge
+   - canonical_id (INTEGER) — merged identity ID (matches track_id)
+   - alias_of_track_id (INTEGER, nullable) — non-NULL when raw_track_id was merged into an existing canonical_id
    - class_name (TEXT)
    - confidence (REAL)
    - bbox_x1, bbox_y1, bbox_x2, bbox_y2 (REAL)
@@ -21,7 +24,9 @@ You have access to a SQLite database with the following table schemas:
 3. Table: events (Summarized continuous tracking segments)
    - id (INTEGER, PRIMARY KEY)
    - video_id (INTEGER, FOREIGN KEY)
-   - track_id (INTEGER)
+   - track_id (INTEGER) — canonical track ID
+   - canonical_id (INTEGER)
+   - alias_of_track_id (INTEGER, nullable)
    - class_name (TEXT)
    - event_type (TEXT) — one of exactly: 'appeared', 'zone_entry', 'zone_exit'.
      There is NO 'left'/'disappeared'/'exited' event_type. A track's departure

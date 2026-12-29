@@ -13,10 +13,12 @@ genuinely absent in between, not sliding across the screen.
 """
 import bisect
 from collections import defaultdict, deque
+import math
 
 import cv2
 import numpy as np
 
+from detection.config import DEFAULT_CONFIG
 from detection.sampler import get_video_meta
 
 FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -24,24 +26,41 @@ FONT_SCALE = 0.5
 FONT_THICKNESS = 1
 
 LABEL_HEIGHT = 18
-LABEL_PADDING = 4
+LABEL_PADDING = DEFAULT_CONFIG.vis_label_pad_px
 
 TRAIL_WINDOW_SEC = 1.5
-SMOOTHING_ALPHA = 0.3
+SMOOTHING_ALPHA = DEFAULT_CONFIG.vis_ema_alpha
+STALE_TTL_FRAMES = DEFAULT_CONFIG.vis_stale_ttl_frames
 
-# BGR (OpenCV convention) — chosen to be visually distinct and consistent
-# frame to frame. Any class not listed (shouldn't occur for this pipeline's
-# classes=[0,2,3,5,7]) falls back to DEFAULT_CLASS_COLOR.
+# Deterministic high-contrast BGR palette indexed by track_id % len(TRACK_PALETTE).
+TRACK_PALETTE = [
+    (0, 200, 0),      # green
+    (0, 140, 255),    # orange
+    (255, 140, 0),    # blue
+    (200, 0, 200),    # magenta
+    (0, 220, 220),    # yellow
+    (255, 80, 120),   # purple-blue
+    (80, 220, 160),   # mint
+    (180, 180, 255),  # coral
+    (255, 200, 60),   # sky
+    (60, 120, 255),   # red-orange
+]
+
 CLASS_COLORS = {
-    "person": (0, 200, 0),        # green
-    "car": (0, 140, 255),         # orange
-    "truck": (255, 140, 0),       # blue
-    "bus": (200, 0, 200),         # magenta
-    "motorcycle": (0, 220, 220),  # yellow
+    "person": (0, 200, 0),
+    "car": (0, 140, 255),
+    "truck": (255, 140, 0),
+    "bus": (200, 0, 200),
+    "motorcycle": (0, 220, 220),
 }
-DEFAULT_CLASS_COLOR = (255, 255, 255)  # white
-ZONE_COLOR = (0, 165, 255)              # orange
-TEXT_COLOR = (255, 255, 255)            # white
+DEFAULT_CLASS_COLOR = (255, 255, 255)
+ZONE_COLOR = (0, 165, 255)
+TEXT_COLOR = (255, 255, 255)
+
+
+def track_color(track_id):
+    """Deterministic BGR color derived from track_id (never re-rolled)."""
+    return TRACK_PALETTE[abs(int(track_id)) % len(TRACK_PALETTE)]
 
 # Live counter grouping: "person" -> People, everything else -> Vehicles.
 _COUNTER_GROUPS = {"person": "People"}
@@ -113,72 +132,165 @@ def _resize_keep_width(frame, resized_width):
 
 
 # ---------------------------------------------------------------------------
-# Label collision avoidance
+# Label collision avoidance & declutter
 # ---------------------------------------------------------------------------
 
-def resolve_label_positions(frame_detections, label_height=18, padding=4, frame_height=None):
-    """Given all detections in one frame, return each one's label y-position
-    (the label's bottom edge, i.e. its default spot just above the bbox)
-    adjusted so no two label boxes overlap.
+def _rects_overlap(a, b):
+    return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
 
-    ``frame_detections``: list of dicts with ``x1`` (label left edge),
-    ``label_width`` (pixel width of the label text box), and ``anchor_y``
-    (default label bottom = the bbox's top edge).
 
-    Processes labels sorted by their default y (topmost first), and for each,
-    if it collides with an already-placed label, pushes it up by
-    ``label_height + padding`` and retries; if pushing up would leave the top
-    of the frame, flips to pushing down from its original position instead.
-    Returns a list of adjusted anchor_y values in the same order/index as
-    the input.
+def declutter_labels(label_specs, frame_w, frame_h, pad=LABEL_PADDING, side_shift_pad=6, reserved_rects=None):
+    """Per-frame label declutter pass.
+
+    ``label_specs``: list of dicts with keys
+        ``{track_id, text, text_w, text_h, anchor_x, anchor_y, box_xyxy, color}``.
+
+    Sorts labels by quantized ``(anchor_y, anchor_x, track_id)``,
+    clamps ``x`` inside ``[0, frame_w - text_w - pad]``, and resolves overlaps
+    against ``placed_rects`` (seeded with ``reserved_rects``) by shifting
+    upward first, then downward below the box / sideways if hitting the top edge.
+
+    Returns a list of dicts (in the same order as ``label_specs``) with
+    ``rect`` ``[x1, y1, x2, y2]`` and ``spec``.
     """
-    step = label_height + padding
-    order = sorted(range(len(frame_detections)), key=lambda i: frame_detections[i]["anchor_y"])
-    placed = []  # (x1, x2, y_top, y_bottom) of already-resolved labels
-    result = [None] * len(frame_detections)
+    if not label_specs:
+        return []
 
-    for i in order:
-        d = frame_detections[i]
-        x1 = d["x1"]
-        x2 = x1 + d["label_width"]
-        base_y = d["anchor_y"]
-        y_bottom = base_y
-        direction = -1  # -1 = push up (default), +1 = push down
+    order = sorted(
+        range(len(label_specs)),
+        key=lambda i: (
+            round(label_specs[i]["anchor_y"] / 12.0),
+            round(label_specs[i]["anchor_x"] / 12.0),
+            label_specs[i]["track_id"],
+        ),
+    )
+    placed_rects = list(reserved_rects) if reserved_rects else []
+    results = [None] * len(label_specs)
 
+    for idx in order:
+        spec = label_specs[idx]
+        tw = float(spec["text_w"])
+        th = float(spec["text_h"])
+        max_x = max(0.0, float(frame_w) - tw - pad)
+        x = min(max(0.0, float(spec["anchor_x"])), max_x)
+        y = max(th + pad, float(spec["anchor_y"]) - 6.0)
+        y = min(y, float(frame_h))
+
+        box = spec["box_xyxy"]
+        step_y = th + 4.0
+        step_x = tw + side_shift_pad
+
+        mode = "up"
+        side_offset = 0
         guard = 0
-        while guard < 100:
+        while guard < 200:
             guard += 1
-            y_top = y_bottom - label_height
-            collided = any(
-                x1 < px2 and x2 > px1 and y_top < py_bottom and y_bottom > py_top
-                for (px1, px2, py_top, py_bottom) in placed
-            )
-            if not collided:
+            cand = [x, y - th, x + tw, y]
+            if not any(_rects_overlap(cand, p) for p in placed_rects):
                 break
-            if direction == -1 and (y_bottom - step - label_height) < 0:
-                # Next push-up would leave the top of the frame — flip to
-                # pushing down from the original anchor instead.
-                direction = 1
-                y_bottom = base_y
-            y_bottom += direction * step
 
-        if frame_height is not None:
-            y_bottom = min(y_bottom, frame_height)  # best-effort bottom clamp
+            if mode == "up":
+                next_y = y - step_y
+                if next_y < th + pad:
+                    mode = "down"
+                    y = min(float(frame_h), max(th + pad, float(box[3]) + th + pad))
+                else:
+                    y = next_y
+            elif mode == "down":
+                next_y = y + step_y
+                if next_y > float(frame_h):
+                    mode = "side"
+                    side_offset = 1
+                    y = min(float(frame_h), max(th + pad, float(spec["anchor_y"]) - 6.0))
+                    cand_x = x + step_x
+                    if cand_x <= max_x:
+                        x = cand_x
+                    else:
+                        x = max(0.0, x - step_x)
+                else:
+                    y = next_y
+            else:
+                sign = 1 if (side_offset % 2 == 1) else -1
+                mult = (side_offset + 1) // 2
+                cand_x = min(max(0.0, float(spec["anchor_x"]) + sign * mult * step_x), max_x)
+                if cand_x == x:
+                    y = min(float(frame_h), max(th + pad, y + step_y))
+                    if y >= float(frame_h):
+                        y = th + pad
+                else:
+                    x = cand_x
+                side_offset += 1
 
-        placed.append((x1, x2, y_bottom - label_height, y_bottom))
-        result[i] = y_bottom
+        final_rect = [x, max(0.0, y - th), x + tw, min(float(frame_h), y)]
+        placed_rects.append(final_rect)
+        results[idx] = {"spec": spec, "rect": final_rect}
 
-    return result
+    return results
+
+
+def resolve_label_positions(frame_detections, label_height=18, padding=4, frame_height=None, frame_width=960):
+    """Backward-compatible wrapper around ``declutter_labels``."""
+    specs = []
+    for i, d in enumerate(frame_detections):
+        x1 = d["x1"]
+        w = d["label_width"]
+        ay = d["anchor_y"]
+        specs.append({
+            "track_id": i,
+            "text": "",
+            "text_w": w,
+            "text_h": label_height,
+            "anchor_x": x1,
+            "anchor_y": ay,
+            "box_xyxy": (x1, ay, x1 + w, ay + label_height),
+            "color": DEFAULT_CLASS_COLOR,
+        })
+    fh = frame_height if frame_height is not None else 1080
+    placed = declutter_labels(specs, frame_w=frame_width, frame_h=fh, pad=padding)
+    return [p["rect"][3] for p in placed]
 
 
 # ---------------------------------------------------------------------------
 # Jitter smoothing + native-fps interpolation
 # ---------------------------------------------------------------------------
 
-def smooth_bbox(prev_smoothed, new_bbox, alpha=0.3):
+def smooth_bbox(prev_smoothed, new_bbox, alpha=SMOOTHING_ALPHA):
     """Exponential moving average per coordinate:
-    smoothed = (1-alpha)*prev_smoothed + alpha*new_bbox."""
-    return tuple((1 - alpha) * p + alpha * n for p, n in zip(prev_smoothed, new_bbox))
+    smoothed = alpha * current_xyxy + (1 - alpha) * prev_xyxy."""
+    return tuple(alpha * n + (1.0 - alpha) * p for p, n in zip(prev_smoothed, new_bbox))
+
+
+class BoxSmoother:
+    """Maintains per-track_id EMA smoothed boxes with stale TTL cleanup."""
+
+    def __init__(self, alpha=SMOOTHING_ALPHA, stale_ttl_frames=STALE_TTL_FRAMES):
+        self.alpha = alpha
+        self.stale_ttl_frames = stale_ttl_frames
+        self.smoothed_boxes = {}  # track_id -> (x1, y1, x2, y2)
+        self._last_seen = {}      # track_id -> frame_idx
+
+    def update(self, frame_idx, active_boxes):
+        """Update EMA for all ``active_boxes`` ({track_id: xyxy}) and evict
+        entries unseen for more than ``stale_ttl_frames``."""
+        stale = [
+            tid for tid, last_f in self._last_seen.items()
+            if (frame_idx - last_f) > self.stale_ttl_frames
+        ]
+        for tid in stale:
+            self._last_seen.pop(tid, None)
+            self.smoothed_boxes.pop(tid, None)
+
+        out = {}
+        for tid, curr in active_boxes.items():
+            curr_t = tuple(float(v) for v in curr)
+            if tid in self.smoothed_boxes:
+                sm = smooth_bbox(self.smoothed_boxes[tid], curr_t, alpha=self.alpha)
+            else:
+                sm = curr_t
+            self.smoothed_boxes[tid] = sm
+            self._last_seen[tid] = frame_idx
+            out[tid] = sm
+        return out
 
 
 def interpolate_bbox(track_samples, query_ts):
@@ -333,7 +445,15 @@ def render_annotated_video(
         output_path if at least one frame was written, else None.
     """
     class_by_track = {d["track_id"]: d["class_name"] for d in detections}
-    track_segments = _build_track_segments(detections, appearance_events, alpha=smoothing_alpha)
+    track_hits = defaultdict(int)
+    track_confirmed = defaultdict(bool)
+    for d in detections:
+        tid = d["track_id"]
+        track_hits[tid] = max(track_hits[tid] + 1, int(d.get("hits", 0)))
+        if d.get("is_confirmed"):
+            track_confirmed[tid] = True
+
+    track_segments = _build_track_segments(detections, appearance_events, alpha=1.0)
 
     meta = get_video_meta(video_path)
     native_fps = meta["fps"] if meta["fps"] and meta["fps"] > 0 else 30.0
@@ -349,6 +469,7 @@ def render_annotated_video(
     writer = None
     seg_ptr = {tid: 0 for tid in track_segments}
     trails = defaultdict(deque)  # track_id -> deque of (ts, cx, cy)
+    smoother = BoxSmoother(alpha=smoothing_alpha, stale_ttl_frames=STALE_TTL_FRAMES)
 
     frame_idx = 0
     frames_written = 0
@@ -359,6 +480,7 @@ def render_annotated_video(
         if not ret:
             break
         ts = frame_idx / native_fps
+        current_frame = frame_idx
         frame_idx += 1
 
         frame = _resize_keep_width(frame, resized_width)
@@ -367,12 +489,14 @@ def render_annotated_video(
             writer = _FrameWriter(output_path, native_fps, (w, h))
 
         annotated = frame.copy()
+        frame_h, frame_w = annotated.shape[:2]
         if zone_pts is not None:
             cv2.polylines(annotated, [zone_pts], isClosed=True, color=ZONE_COLOR, thickness=2)
 
         # Resolve which tracks are visible at this instant, via interpolation
         # within the current visibility segment only.
-        visible = {}  # track_id -> (bbox, confidence)
+        raw_visible_boxes = {}
+        visible_confs = {}
         for tid, segments in track_segments.items():
             idx = seg_ptr[tid]
             while idx < len(segments) - 1 and ts > segments[idx]["end_ts"] + eps:
@@ -382,16 +506,23 @@ def render_annotated_video(
             seg = segments[idx]
             if ts < seg["start_ts"] - eps or ts > seg["end_ts"] + eps:
                 trails.pop(tid, None)  # not in this segment's window — no trail carried across
+                smoother.smoothed_boxes.pop(tid, None)
                 continue
 
             vec = interpolate_bbox(seg["samples"], ts)
             if vec is None:
                 trails.pop(tid, None)
+                smoother.smoothed_boxes.pop(tid, None)
                 continue
 
             bbox, confidence = vec[:4], vec[4]
-            visible[tid] = (bbox, confidence)
+            raw_visible_boxes[tid] = bbox
+            visible_confs[tid] = confidence
 
+        smoothed_visible = smoother.update(current_frame, raw_visible_boxes)
+        visible = {tid: (smoothed_visible[tid], visible_confs[tid]) for tid in raw_visible_boxes}
+
+        for tid, (bbox, _) in visible.items():
             cx, cy = (bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0
             dq = trails[tid]
             dq.append((ts, cx, cy))
@@ -401,37 +532,67 @@ def render_annotated_video(
         # Trails first, so boxes/labels render on top of them.
         for tid in visible:
             pts = [(int(x), int(y)) for (_, x, y) in trails[tid]]
-            color = CLASS_COLORS.get(class_by_track[tid], DEFAULT_CLASS_COLOR)
+            color = track_color(tid)
             annotated = _draw_trail(annotated, pts, color)
 
-        # Resolve label placements for this frame before drawing anything.
-        order_tids = list(visible.keys())
-        label_inputs = []
-        for tid in order_tids:
-            bbox, _ = visible[tid]
-            label = f"#{tid} {class_by_track[tid]}"
-            (tw, _th), _ = cv2.getTextSize(label, FONT, FONT_SCALE, FONT_THICKNESS)
-            label_inputs.append({"x1": bbox[0], "label_width": tw + 2, "anchor_y": bbox[1]})
-        label_ys = resolve_label_positions(
-            label_inputs, label_height=LABEL_HEIGHT, padding=LABEL_PADDING,
-            frame_height=annotated.shape[0],
-        )
-
-        for i, tid in enumerate(order_tids):
-            bbox, confidence = visible[tid]
+        # Draw bounding boxes and collect label specs for tracks with hits >= 2 or is_confirmed.
+        label_specs = []
+        for tid, (bbox, confidence) in visible.items():
             class_name = class_by_track[tid]
-            color = CLASS_COLORS.get(class_name, DEFAULT_CLASS_COLOR)
-
+            color = track_color(tid)
             x1, y1, x2, y2 = (int(round(v)) for v in bbox)
             thickness = max(1, round(confidence * 3))
             cv2.rectangle(annotated, (x1, y1), (x2, y2), color, thickness)
 
-            label = f"#{tid} {class_name}"
-            (tw, _th), _ = cv2.getTextSize(label, FONT, FONT_SCALE, FONT_THICKNESS)
-            y_bottom = int(round(label_ys[i]))
-            cv2.rectangle(annotated, (x1, y_bottom - LABEL_HEIGHT), (x1 + tw + 2, y_bottom), color, -1)
+            if track_hits[tid] >= DEFAULT_CONFIG.vis_min_hits_to_render or track_confirmed[tid]:
+                text = f"#{tid} {class_name}"
+                (tw, _th), _ = cv2.getTextSize(text, FONT, FONT_SCALE, FONT_THICKNESS)
+                label_specs.append({
+                    "track_id": tid,
+                    "text": text,
+                    "text_w": tw + 2,
+                    "text_h": LABEL_HEIGHT,
+                    "anchor_x": bbox[0],
+                    "anchor_y": bbox[1],
+                    "box_xyxy": bbox,
+                    "color": color,
+                })
+
+        placed_labels = declutter_labels(
+            label_specs,
+            frame_w=frame_w,
+            frame_h=frame_h,
+            pad=LABEL_PADDING,
+            side_shift_pad=DEFAULT_CONFIG.vis_label_side_shift_pad_px,
+            reserved_rects=[(0.0, 0.0, 260.0, 36.0)],
+        )
+
+        for item in placed_labels:
+            spec = item["spec"]
+            rx1, ry1, rx2, ry2 = item["rect"]
+            color = spec["color"]
+            box = spec["box_xyxy"]
+
+            # Leader line if label bottom-center is > 12px away from box top-center
+            label_bc_x = (rx1 + rx2) / 2.0
+            label_bc_y = ry2
+            box_tc_x = (box[0] + box[2]) / 2.0
+            box_tc_y = box[1]
+            if math.hypot(label_bc_x - box_tc_x, label_bc_y - box_tc_y) > DEFAULT_CONFIG.vis_leader_line_threshold_px:
+                cv2.line(
+                    annotated,
+                    (int(round(label_bc_x)), int(round(label_bc_y))),
+                    (int(round(box_tc_x)), int(round(box_tc_y))),
+                    color,
+                    1,
+                    cv2.LINE_AA,
+                )
+
+            ix1, iy1, ix2, iy2 = int(round(rx1)), int(round(ry1)), int(round(rx2)), int(round(ry2))
+            cv2.rectangle(annotated, (ix1, iy1), (ix2, iy2), color, -1)
+            cv2.rectangle(annotated, (ix1, iy1), (ix2, iy2), (20, 20, 20), 1)
             cv2.putText(
-                annotated, label, (x1 + 1, y_bottom - 4),
+                annotated, spec["text"], (ix1 + 1, iy2 - 4),
                 FONT, FONT_SCALE, TEXT_COLOR, FONT_THICKNESS, cv2.LINE_AA,
             )
 

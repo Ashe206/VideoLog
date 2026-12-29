@@ -33,6 +33,7 @@ def derive_events(detections, gap_threshold=GAP_THRESHOLD_SEC):
 def _event(track_id, class_name, start_ts, end_ts):
     return {
         "track_id": track_id,
+        "canonical_id": track_id,
         "class_name": class_name,
         "event_type": "appeared",
         "zone_name": None,

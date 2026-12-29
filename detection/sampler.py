@@ -26,7 +26,7 @@ def sample_frames(video_path, fps_target=20, resized_width=960):
     # 1. Grab metadata first
     meta = get_video_meta(video_path)
     native_fps = meta["fps"]
-    sample_every_n = round(native_fps / fps_target) if native_fps > 0 else 1
+    sample_every_n = max(1, round(native_fps / fps_target)) if (native_fps > 0 and fps_target > 0) else 1
     
     # 2. Open the stream for our loop
     cap = cv2.VideoCapture(video_path)

@@ -12,6 +12,54 @@ CROP_SIZE = (64, 128)   # (width, height) — person crops are taller than wide
 HIST_BINS = (8, 8, 8)   # H, S, V bins
 
 
+def compute_appearance(crop, size=CROP_SIZE, bins=HIST_BINS):
+    """Compute a normalized, spatially-split (upper + lower) HSV colour
+    histogram from the central region of a BGR crop.
+
+    Using the central 70% width / 80% height reduces background bleed at box
+    edges, and splitting upper vs. lower halves separates shirt/pants or
+    roof/body colours. Returns ``None`` if the crop is empty/invalid.
+    """
+    if crop is None or getattr(crop, "size", 0) == 0:
+        return None
+
+    resized = cv2.resize(crop, size)
+    h, w = resized.shape[:2]
+    # Focus on central foreground region when large enough
+    x0, x1 = int(w * 0.15), max(int(w * 0.85), int(w * 0.15) + 1)
+    y0, y1 = int(h * 0.10), max(int(h * 0.90), int(h * 0.10) + 2)
+    core = resized[y0:y1, x0:x1]
+    if core.size == 0:
+        core = resized
+
+    hsv = cv2.cvtColor(core, cv2.COLOR_BGR2HSV)
+    mid = max(1, hsv.shape[0] // 2)
+    parts = (hsv[:mid], hsv[mid:]) if hsv.shape[0] >= 2 else (hsv,)
+
+    hists = []
+    for part in parts:
+        h_part = cv2.calcHist([part], [0, 1, 2], None, bins, [0, 180, 0, 256, 0, 256])
+        h_part = cv2.normalize(h_part, h_part).flatten()
+        hists.append(h_part)
+
+    combined = np.concatenate(hists).astype(np.float32)
+    norm = np.linalg.norm(combined)
+    if norm > 0:
+        combined = combined / norm
+    return combined
+
+
+def compare(emb_a, emb_b):
+    """Compare two appearance descriptors and return similarity in [-1, 1].
+
+    Uses ``cv2.HISTCMP_CORREL`` for HSV histograms (drop-in replaceable with
+    cosine similarity for deep embeddings).
+    """
+    if emb_a is None or emb_b is None:
+        return -1.0
+    return float(cv2.compareHist(emb_a.astype(np.float32), emb_b.astype(np.float32), cv2.HISTCMP_CORREL))
+
+
 def extract_embedding(frame, bbox, size=CROP_SIZE, bins=HIST_BINS):
     """Crop the bbox from ``frame``, resize, and return a normalized, flattened
     HSV colour histogram. Returns ``None`` if the crop is empty/invalid."""
@@ -28,11 +76,4 @@ def extract_embedding(frame, bbox, size=CROP_SIZE, bins=HIST_BINS):
         return None
 
     crop = frame[y1:y2, x1:x2]
-    if crop.size == 0:
-        return None
-
-    crop = cv2.resize(crop, size)
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    hist = cv2.calcHist([hsv], [0, 1, 2], None, bins, [0, 180, 0, 256, 0, 256])
-    hist = cv2.normalize(hist, hist).flatten()
-    return hist.astype(np.float32)
+    return compute_appearance(crop, size=size, bins=bins)

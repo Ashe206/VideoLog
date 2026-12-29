@@ -55,7 +55,14 @@ def _get_filename(video_id: int) -> str:
 def run_pipeline(video_id, video_path, fps_target):
     try:
         set_status(video_id, "detecting")
-        detections = track_video(video_path, fps_target=fps_target, classes=CLASSES_OF_INTEREST)
+        detections = track_video(
+            video_path,
+            fps_target=fps_target,
+            classes=CLASSES_OF_INTEREST,
+            on_progress=lambda step, total: set_status(
+                video_id, "tracking", f"Frame {step}/{total}" if total else f"Frame {step}"
+            ),
+        )
 
         set_status(video_id, "reid")
         detections = apply_reid(detections)
@@ -129,7 +136,7 @@ def summary(video_id: int):
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     unique_people = conn.execute(
-        "SELECT COUNT(DISTINCT track_id) AS n FROM detections WHERE video_id=? AND class_name='person'",
+        "SELECT COUNT(DISTINCT COALESCE(canonical_id, track_id)) AS n FROM detections WHERE video_id=? AND class_name='person'",
         (video_id,),
     ).fetchone()["n"]
     meta = conn.execute("SELECT duration FROM video_meta WHERE video_id=?", (video_id,)).fetchone()

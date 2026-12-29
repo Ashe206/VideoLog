@@ -20,7 +20,7 @@ def _average_embedding(embeddings):
     return avg / norm if norm > 0 else avg
 
 
-def apply_reid(detections, max_gap=30, threshold=0.9):
+def apply_reid(detections, max_gap=10, threshold=0.95):
     """Remap track_ids so a person/object that leaves and re-appears keeps its
     original id.
 
@@ -40,8 +40,8 @@ def apply_reid(detections, max_gap=30, threshold=0.9):
     if not detections:
         return detections
 
-    # 1. Group into tracks; collect embeddings and time span per track.
-    tracks = {}  # track_id -> {"embeddings", "start_ts", "end_ts", "class_name"}
+    # 1. Group into tracks; collect embeddings, time span, and boundary boxes.
+    tracks = {}  # track_id -> {"embeddings", "start_ts", "end_ts", "class_name", "first_bbox", "last_bbox"}
     for det in detections:
         tid = det["track_id"]
         t = tracks.get(tid)
@@ -51,14 +51,21 @@ def apply_reid(detections, max_gap=30, threshold=0.9):
                 "start_ts": det["timestamp"],
                 "end_ts": det["timestamp"],
                 "class_name": det["class_name"],
+                "first_bbox": det.get("bbox"),
+                "last_bbox": det.get("bbox"),
             }
         else:
             t["embeddings"].append(det.get("embedding"))
-            t["start_ts"] = min(t["start_ts"], det["timestamp"])
-            t["end_ts"] = max(t["end_ts"], det["timestamp"])
+            if det["timestamp"] < t["start_ts"]:
+                t["start_ts"] = det["timestamp"]
+                t["first_bbox"] = det.get("bbox")
+            if det["timestamp"] > t["end_ts"]:
+                t["end_ts"] = det["timestamp"]
+                t["last_bbox"] = det.get("bbox")
 
     # 2. Process tracks chronologically by start, matching against ended ones.
     gallery = TrackGallery()
+    last_bbox_by_id = {}
     remap = {}  # original track_id -> resolved track_id
     for tid in sorted(tracks, key=lambda k: (tracks[k]["start_ts"], k)):
         t = tracks[tid]
@@ -68,14 +75,34 @@ def apply_reid(detections, max_gap=30, threshold=0.9):
         match = gallery.find_match(
             avg_emb, t["class_name"], t["start_ts"], max_gap=max_gap, threshold=threshold
         )
+        # Spatial sanity check: reject long-range teleports between unrelated objects
+        if match is not None and match in last_bbox_by_id and t["first_bbox"] and last_bbox_by_id[match]:
+            b_old = last_bbox_by_id[match]
+            b_new = t["first_bbox"]
+            cx_old, cy_old = (b_old[0] + b_old[2]) / 2.0, (b_old[1] + b_old[3]) / 2.0
+            cx_new, cy_new = (b_new[0] + b_new[2]) / 2.0, (b_new[1] + b_new[3]) / 2.0
+            diag = max(
+                1.0,
+                float(np.hypot(b_old[2] - b_old[0], b_old[3] - b_old[1])),
+                float(np.hypot(b_new[2] - b_new[0], b_new[3] - b_new[1])),
+            )
+            if float(np.hypot(cx_new - cx_old, cy_new - cy_old)) / diag > 2.5:
+                match = None
+
         resolved = match if match is not None else tid
         remap[tid] = resolved
 
         # Register this (possibly merged) identity as lost at its latest end.
         gallery.add_lost(resolved, avg_emb, t["end_ts"], t["class_name"])
+        if t["last_bbox"]:
+            last_bbox_by_id[resolved] = t["last_bbox"]
 
-    # 3. Apply the remap in place.
+    # 3. Apply the remap in place, keeping canonical_id & alias_of_track_id in sync.
     for det in detections:
-        det["track_id"] = remap.get(det["track_id"], det["track_id"])
+        resolved = remap.get(det["track_id"], det["track_id"])
+        det["track_id"] = resolved
+        det["canonical_id"] = resolved
+        raw_id = det.get("raw_track_id", resolved)
+        det["alias_of_track_id"] = resolved if resolved != raw_id else None
 
     return detections
